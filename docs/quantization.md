@@ -19,7 +19,7 @@ AutoThink folders, and Instant folders when the llama.cpp tree has the converter
 
 ```bash
 startlux-decide quantize gguf --model /models/StartLux-Decision-4B --out /models/4B-gguf --llama-cpp ~/llama.cpp --type Q8_0 --run
-llama-server -m /models/4B-gguf/model-Q8_0.gguf -ngl 99 -c 65536 --port 8081
+llama-server -m /models/4B-gguf/model-Q8_0.gguf -ngl 99 -c 65536 --port 8081 --cache-ram 0
 startlux-decide serve --model /models/4B-gguf --backend llamacpp --llamacpp-url http://127.0.0.1:8081
 ```
 
