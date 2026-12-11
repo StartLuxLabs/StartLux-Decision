@@ -49,7 +49,7 @@ from .images import IMAGE_PLACEHOLDER, MAX_IMAGES, MAX_PIXELS, MIN_PIXELS, Media
 from .loops import loop_cut, looping
 from .modelcfg import AutoThink, ModelFolder
 from .prompt import (MAX_OPTIONS, NONE_OPTION, Row, check_tokenizer, count_tokens, from_systemone, messages,
-                     plain_prompt, state_text, think_prompt)
+                     plain_prompt, state_text, think_prompt, validate_option_id)
 from .readout import (answer, choice_answer, knockout_combine, knockout_finalists, knockout_groups, mixture,
                       option_probabilities, probabilities, retemper, split_none)
 
@@ -224,7 +224,9 @@ class Decider:
             if crit is not spec.get("criteria"):        # a list of options, or the "options" key: read as a dict
                 spec = dict(spec, criteria=crit)
             if len(crit) == 1 and not none:
-                return _Question(key, spec, only=next(iter(crit)))
+                only = str(next(iter(crit)))
+                validate_option_id(only)
+                return _Question(key, spec, only=only)
             if len(crit) > MAX_OPTIONS - none:      # the extra option needs a letter of the final round
                 q = _Question(key, spec, groups=knockout_groups(list(crit), self.folder.wide_group), none=none)
                 for g in q.groups:

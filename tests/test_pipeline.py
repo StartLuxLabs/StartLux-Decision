@@ -142,6 +142,19 @@ class KnockoutTest(unittest.TestCase):
 
 
 class ErrorsAndConcurrencyTest(unittest.TestCase):
+    def test_invalid_single_choice_ids_are_rejected(self):
+        backend = FakeBackend()
+        d = Decider(AUTO, backend)
+        for option in ("", "  ", "billing\nshipping", "billing\rshipping", "x" * 201):
+            for criteria in ([option], {option: None}):
+                with self.subTest(criteria=criteria):
+                    questions = {"ok": QUESTIONS["urgent"],
+                                 "bad": {"instructions": "Which team?", "criteria": criteria}}
+                    with self.assertRaisesRegex(RequestError, "bad option id") as cm:
+                        run(d.decide("x", questions))
+                    self.assertEqual(cm.exception.loc, ["body", "questions", "bad"])
+        self.assertEqual(backend.calls, [])
+
     def test_bad_question_is_reported_with_its_key(self):
         d = Decider(AUTO, FakeBackend())
         with self.assertRaises(RequestError) as cm:

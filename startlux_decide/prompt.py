@@ -72,6 +72,11 @@ def _norm(s: Any) -> str:
     return re.sub(r"[\s_\-]+", " ", str(s)).strip().lower()
 
 
+def validate_option_id(i: str) -> None:
+    if not isinstance(i, str) or not i.strip() or "\n" in i or "\r" in i or len(i) > 200:
+        raise ValueError(f"bad option id {i!r}: ids must be non-empty single-line strings of at most 200 characters")
+
+
 def validate_row(row: Row) -> list[str]:
     """Check a rendered question and return its option ids; raises ValueError with what is wrong."""
     t = row.get("type")
@@ -88,9 +93,7 @@ def validate_row(row: Row) -> list[str]:
     ids = []
     for o in opts:
         i = o.get("id")
-        if not isinstance(i, str) or not i.strip() or "\n" in i or "\r" in i or len(i) > 200:
-            raise ValueError(f"bad option id {i!r}: ids must be non-empty single-line strings of at most 200 "
-                             "characters")
+        validate_option_id(i)
         c = o.get("criterion")
         if c is not None and not isinstance(c, str):
             raise ValueError("an option description must be a string or null")
