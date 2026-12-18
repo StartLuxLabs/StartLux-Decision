@@ -70,19 +70,35 @@ class WaveTest(unittest.TestCase):
 
     def test_cancelled_caller(self):
         async def go():
+            peer_started, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
             async def send(body):
-                await asyncio.sleep(0.05)
+                if body["n"] == 1:
+                    try:
+                        await release.wait()
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        raise
+                elif body["n"] == 2:
+                    peer_started.set()
+                    await release.wait()
                 return body
 
-            sched = WaveScheduler(send, gather_s=0.02)
-            first = asyncio.ensure_future(sched.submit({"n": 1}))
-            await asyncio.sleep(0.03)
-            first.cancel()                                  # the client went away during the wave
-            await asyncio.sleep(0.1)
-            out = await sched.submit({"n": 2})              # the worker still serves later waves
-            await sched.close()
-            return out
-        self.assertEqual(asyncio.run(go()), {"n": 2})
+            sched = WaveScheduler(send, gather_s=0)
+            first = asyncio.create_task(sched.submit({"n": 1}))
+            second = asyncio.create_task(sched.submit({"n": 2}))
+            try:
+                await peer_started.wait()
+                first.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await first
+                await cancelled.wait()                      # the send stops before its peer finishes
+                release.set()
+                self.assertEqual(await second, {"n": 2})
+                self.assertEqual(await sched.submit({"n": 3}), {"n": 3})
+            finally:
+                await sched.close()
+        asyncio.run(asyncio.wait_for(go(), 2))
 
 
 if __name__ == "__main__":

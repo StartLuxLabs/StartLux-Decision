@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -31,6 +32,14 @@ class CliTest(unittest.TestCase):
     def tearDown(self):
         for p in (self.auto, self.inst, self.tmp):
             shutil.rmtree(p, ignore_errors=True)
+
+    @unittest.skipUnless(importlib.util.find_spec("aiohttp"), "needs aiohttp")
+    def test_serve_cancels_on_disconnect(self):
+        # aiohttp's TestServer enables this itself, so check the production entry point.
+        with mock.patch.object(cli, "raise_open_file_limit", return_value=None), \
+                mock.patch.object(cli, "load_tokenizer"), mock.patch("aiohttp.web.run_app") as run_app:
+            run_cli("serve", "--model", self.auto, "--vllm-url", "8001")
+        self.assertIs(run_app.call_args.kwargs.get("handler_cancellation"), True)
 
     def test_launch_dry_run(self):
         code, out, _ = run_cli("launch-vllm", "--model", self.inst, "--gpus", "2,3", "--python", "py", "--dry-run")
