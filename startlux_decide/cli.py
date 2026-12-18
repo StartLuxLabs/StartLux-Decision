@@ -235,7 +235,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
         images = {"max_images": 0 if a.no_images else a.max_images, "max_pixels": a.max_pixels}
         app = create_app(folder, backend, name, defaults, max_budget, a.max_model_len, options, images)
         scheme = "https" if tls else "http"
-        web.run_app(app, host=a.host, port=a.port, access_log=None, ssl_context=tls,
+        web.run_app(app, host=a.host, port=a.port, access_log=None, ssl_context=tls, handler_cancellation=True,
                     print=lambda _: logging.info("%s serving on %s://%s:%d/v1/systemone", name, scheme, a.host, a.port))
     finally:
         if servers:

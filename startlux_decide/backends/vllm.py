@@ -81,7 +81,13 @@ class WaveScheduler:
             while len(batch) < self.max_wave and not self._queue.empty():
                 batch.append(self._queue.get_nowait())
             batch = [(b, f) for b, f in batch if not f.done()]          # callers that gave up meanwhile
-            results = await asyncio.gather(*(self._send(b) for b, _ in batch), return_exceptions=True)
+            sends = []
+            for body, fut in batch:
+                # A disconnected caller must stop its own HTTP request without cancelling the rest of the wave.
+                send = asyncio.ensure_future(self._send(body))
+                fut.add_done_callback(lambda f, task=send: task.cancel() if f.cancelled() else None)
+                sends.append(send)
+            results = await asyncio.gather(*sends, return_exceptions=True)
             for (_, fut), r in zip(batch, results):
                 if fut.done():
                     continue
