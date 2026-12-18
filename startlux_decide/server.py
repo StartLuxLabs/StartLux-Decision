@@ -22,6 +22,7 @@ keys or request content; request content goes only to the request log.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -79,6 +80,15 @@ async def _envelope(request: web.Request, handler: Callable) -> web.StreamRespon
     request[_RID] = rid
     try:
         response = await handler(request)
+    except asyncio.CancelledError:
+        # The server can also cancel a handler while the client is still connected.
+        transport = request.transport
+        if transport is None or transport.is_closing():
+            try:
+                _write_logs(request, 499, t0)
+            except Exception as e:              # a logging failure must not mask cancellation
+                log.error("request %s: disconnect logging failed (%s)", rid, type(e).__name__)
+        raise
     except web.HTTPException as e:
         response = error(e.status, e.reason or "error", ["path"], "http_error")
     except Exception as e:                      # noqa: BLE001  (a 500 must still be JSON; the log gets no content)
@@ -87,12 +97,17 @@ async def _envelope(request: web.Request, handler: Callable) -> web.StreamRespon
         response = error(500, f"internal error ({type(e).__name__}); request id {rid}", ["server"], "internal_error")
     response.headers["x-request-id"] = rid
     response.headers["x-typesafe-request-id"] = rid
+    _write_logs(request, response.status, t0, response)
+    return response
+
+
+def _write_logs(request: web.Request, status: int, t0: float, response: web.StreamResponse | None = None) -> None:
+    """A disconnected client has a log status (499) but no response."""
     options = request.app[OPTIONS]
     if options.access_log is not None:
-        options.access_log.write(_access_record(request, response.status, t0))
+        options.access_log.write(_access_record(request, status, t0))
     if options.request_log is not None and request.method == "POST" and request.path in DECISION_PATHS:
-        options.request_log.write(_request_record(request, response, t0, options.request_log))
-    return response
+        options.request_log.write(_request_record(request, status, t0, options.request_log, response))
 
 
 def _access_record(request: web.Request, status: int, t0: float) -> dict:
@@ -110,7 +125,8 @@ def _access_record(request: web.Request, status: int, t0: float) -> dict:
             "thought_span_ms": timing.get("thought_span"), "after_thought_sum_ms": timing.get("after_thought_sum")}
 
 
-def _request_record(request: web.Request, response: web.StreamResponse, t0: float, content: RequestLog) -> dict:
+def _request_record(request: web.Request, status: int, t0: float, content: RequestLog,
+                    response: web.StreamResponse | None) -> dict:
     """The request log line of a decision request: who sent it with which key, what it sent (images as references to
     their stored files) and what came back (with details and thoughts, also when the request did not ask for them).
     A request refused before its body was read (401, 429) has "request": null."""
@@ -120,13 +136,13 @@ def _request_record(request: web.Request, response: web.StreamResponse, t0: floa
             body = {**body, "images": [content.image(v) for v in body["images"]]}
         except OSError as e:
             body = {**body, "images": {"not_stored": type(e).__name__, "count": len(body["images"])}}
-    reply = request.get(_LOGGED)
+    reply = request.get(_LOGGED) if response is not None else None
     if reply is None and isinstance(getattr(response, "body", None), (bytes, bytearray)):
         try:
             reply = json.loads(response.body)
         except ValueError:
             reply = None
-    return {"time": utc_now(), "request_id": request[_RID], "route": request.path, "status": response.status,
+    return {"time": utc_now(), "request_id": request[_RID], "route": request.path, "status": status,
             "total_ms": round((time.perf_counter() - t0) * 1000, 3),
             "client": client_address(request.remote, request.headers),
             "key_id": key_id(request.headers.get("Authorization")), "body_bytes": request.content_length,

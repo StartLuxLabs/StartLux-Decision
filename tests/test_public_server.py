@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 import warnings
+from unittest import mock
 
 from startlux_decide.backends.fake import FakeBackend
 from startlux_decide.modelcfg import load_model_folder
@@ -30,9 +31,9 @@ from .test_serving_files import KEY_A, KEY_B, replace_file
 try:
     import aiohttp
     from aiohttp import web
-    from aiohttp.test_utils import TestClient, TestServer
+    from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-    from startlux_decide.server import create_app
+    from startlux_decide.server import DECIDER, _envelope, create_app
 except ImportError:                       # the pure-logic suite runs without aiohttp
     aiohttp = None
 
@@ -246,6 +247,57 @@ class RequestLogTest(PublicServerTest):
                 with open(os.path.join(self.content_dir, name), encoding="utf-8") as f:
                     out += [json.loads(x) for x in f]
         return out
+
+    async def test_disconnect_during_inference(self):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def blocked(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        headers = {**bearer(KEY_A), "x-request-id": "gone"}
+        with mock.patch.object(self.client.app[DECIDER], "decide", blocked):
+            client = asyncio.create_task(self.post(headers=headers))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+            finally:
+                client.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await client
+            await asyncio.wait_for(cancelled.wait(), 2)
+
+        access, = self.no_secrets_anywhere()
+        content, = self.lines()
+        for record in (access, content):
+            self.assertEqual((record["request_id"], record["route"], record["status"]), ("gone", "/v1/systemone", 499))
+        self.assertEqual(access["questions"], 2)
+        self.assertIsNone(access["input_tokens"])
+        self.assertEqual(content["request"], BODY)
+        self.assertIsNone(content["response"])
+        self.assertNotIn(KEY_A, json.dumps(content))
+
+    async def test_cancellation_before_body(self):
+        async def cancel(request):
+            raise asyncio.CancelledError
+
+        for closing in (False, True):
+            request = make_mocked_request("POST", "/v1/decisions", app=self.client.app,
+                                          headers={"x-request-id": "closed" if closing else "open"})
+            request.transport.is_closing.return_value = closing
+            request.match_info.route.resource.canonical = request.path
+            with self.assertRaises(asyncio.CancelledError):
+                await _envelope(request, cancel)
+        # A cancellation on a live connection is not a client disconnect.
+        access, = self.no_secrets_anywhere()
+        content, = self.lines()
+        for record in (access, content):
+            self.assertEqual((record["request_id"], record["status"]), ("closed", 499))
+        self.assertIsNone(content["request"])
+        self.assertIsNone(content["response"])
 
     async def test_content_client_and_key(self):
         headers = dict(bearer(KEY_A), **{"X-Forwarded-For": "203.0.113.7, 198.51.100.2", "User-Agent": "probe/1"})

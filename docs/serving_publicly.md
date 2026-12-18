@@ -103,6 +103,10 @@ the model (401, 429, 4xx before the questions were read). The file is kept open:
 request id, the exception type and the stack, and engine failures their engine message. A 502 tells the client only
 the request id; a 500 the request id and the exception type.
 
+When a client disconnects and `serve` cancels the handler, both logs (if enabled) record `status: 499`.
+This status appears only in the logs. It means the HTTP connection closed during the request and does not
+confirm that the engine stopped computing. Token counts and phase timings are null if unavailable.
+
 ## Request log
 
 `--request-log DIR` keeps what clients sent and what they got back, for operators who must keep it (for example to
@@ -117,6 +121,8 @@ status, adds one JSON line to `DIR/requests-YYYY-MM-DD.jsonl` (a new file every 
 | `body_bytes` | the body size the client declared |
 | `request` | the request body as parsed; each image replaced by `{"sha256", "mime", "bytes", "file"}`; `{"unparsed": ...}` (first 65,536 characters) for a body that is not JSON; null when the request was refused before its body was read (401, 429) |
 | `response` | the reply; for answered requests with every answer's details and its thought text, also when the request did not ask for them (the client still gets only what it asked for) |
+
+For a disconnect (499), `response` is null. The log keeps the parsed `request` if available, otherwise null.
 
 Images are written once each to `DIR/images/<first 2 hex digits>/<sha256>.<ext>`. The directory is created with mode
 700 and every file with mode 600. A failed write is logged once and never fails the request. Nothing is deleted: plan
