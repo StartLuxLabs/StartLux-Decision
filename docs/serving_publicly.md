@@ -107,6 +107,35 @@ When a client disconnects and `serve` cancels the handler, both logs (if enabled
 This status appears only in the logs. It means the HTTP connection closed during the request and does not
 confirm that the engine stopped computing. Token counts and phase timings are null if unavailable.
 
+### Following a request into vLLM
+
+For each completion or chat completion POST, `serve` sends `X-Request-Id: <request_id>-<sequence>` to vLLM.
+The prefix matches the StartLux response headers and access log. Each retry gets a fresh sequence number.
+The counter is shared by all requests in one process, so numbers can have gaps and restart with the process.
+Use a distinct client ID per request across replicas, or omit the header to let StartLux generate one.
+
+StartLux forwards the ID even when vLLM request logging is off (the default). For troubleshooting,
+add the flag below to the command that starts vLLM and restart the affected servers.
+
+| How you start vLLM | Flag to enable request logging |
+|---|---|
+| `startlux-decide serve --launch-vllm` | `--vllm-log-requests` |
+| `startlux-decide launch-vllm` | `--vllm-log-requests` |
+| `vllm serve` managed separately | `--enable-log-requests` on vLLM itself |
+
+Keep vLLM at INFO for request IDs and sampling parameters. DEBUG can also log prompts and token IDs.
+Keep sensitive data out of IDs, restrict log access and rotate the per-GPU logs. Remove the flag and restart
+after troubleshooting. The StartLux `--request-log` option records request content and is unnecessary here.
+
+For example, after sending `X-Request-Id: probe-abc123`, search all GPU logs in the configured log directory:
+
+```sh
+grep -F -- 'probe-abc123-' vllm_logs/vllm_*_gpu*.log
+```
+
+vLLM can prepend `cmpl-` or `chatcmpl-` and append a prompt index. A single attempt can appear on multiple
+lines, and an attempt that never reached vLLM may have no entry.
+
 ## Request log
 
 `--request-log DIR` keeps what clients sent and what they got back, for operators who must keep it (for example to
@@ -142,8 +171,7 @@ policy to its users, so declare the retention there too.
 - [ ] `--openrouter-models-file` written for this deployment (id, name, created, description, country code, capacity)
       and the output modality confirmed with OpenRouter.
 - [ ] `--access-log` on, with rotation. `--request-log` only when content must be kept, with a retention job and the
-      data policy saying so. vLLM with the launcher's flags writes no prompts to its logs; do not add request logging
-      to it.
+      data policy saying so. Leave vLLM request logging off for normal public operation.
 - [ ] A process supervisor that restarts the server and stops it with SIGTERM (the server then stops the vLLM servers it
       launched), with enough open files for the in-flight requests (two sockets each). `serve` raises its own soft
       limit to 65,536 at start, within the hard limit, and warns when the hard limit keeps it below 8,192.

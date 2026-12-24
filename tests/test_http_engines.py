@@ -10,25 +10,30 @@ import os
 import random
 import unittest
 import unittest.mock
+from dataclasses import replace
 from types import SimpleNamespace
 
 from startlux_decide.backends.base import BackendError, BackendRequestError, Sampling
 from startlux_decide.backends.fake import FakeTokenizer
 from startlux_decide.controls import Controls
+from startlux_decide.images import Media
 from startlux_decide.pipeline import Decider
 from startlux_decide.readout import probabilities
+from startlux_decide.serving import ServeOptions
 
 from . import reference_impl as ref
 from .fake_vllm import FakeVLLM
 from .test_golden import MODES, folder_for, random_question, random_settings, random_state
+from .test_pipeline import AUTO, QUESTIONS
 
 try:
     import aiohttp
     from aiohttp import web
-    from aiohttp.test_utils import TestServer
+    from aiohttp.test_utils import TestClient, TestServer
 
     from startlux_decide.backends.llamacpp import LlamaCppBackend
     from startlux_decide.backends.vllm import VLLMBackend
+    from startlux_decide.server import create_app
 except ImportError:                       # the pure-logic suite runs without aiohttp
     aiohttp = None
 
@@ -40,10 +45,12 @@ class FakeServer:
 
     def __init__(self, handler, event_delay=0.0):
         self.handler, self.calls, self.event_delay = handler, 0, event_delay
+        self.request_ids = []
 
     async def _serve(self, request):
         self.calls += 1
         body = await request.json() if request.method == "POST" else None
+        self.request_ids.append(request.headers.get("X-Request-Id"))
         status, out = await self.handler(str(request.url), body)
         if status != 200:
             return web.Response(status=status, text=out)
@@ -99,6 +106,74 @@ async def reference_complete(session, url, body):
 
 @unittest.skipIf(aiohttp is None, "needs aiohttp")
 class VLLMOverHTTPTest(unittest.IsolatedAsyncioTestCase):
+    async def test_request_ids_across_waves_and_streams(self):
+        for version in ("0.26.0", "0.31.0"):
+            fake = FakeVLLM(version=version, kinds=("endless",), burst=8)
+            attempts = []
+            failed = set()
+
+            async def handle(url, body):
+                if body and "marker-" in body["prompt"]:
+                    kind = "read" if "logprobs" in body else "stream" if body.get("stream") else "chunk"
+                    attempts.append((body["prompt"], kind))
+                    if kind not in failed:                # retry both JSON and stream setup
+                        failed.add(kind)
+                        return 503, "busy"
+                return 200, await fake(url, body)
+
+            async with FakeServer(handle) as srv:
+                backend = VLLMBackend([srv.url], FakeTokenizer(), wave_gather=0.01, retry_delay=0)
+                log = unittest.mock.Mock()
+                app = create_app(AUTO, backend, "test", options=ServeOptions(access_log=log))
+                async with TestClient(TestServer(app)) as client:
+                    self.assertEqual(srv.request_ids, [None, None, None])  # discovery and probe
+
+                    async def decide(marker, rid):
+                        body = {"state": marker, "questions": {"team": QUESTIONS["team"]},
+                                "think_mode": "always", "think_budget": 64}
+                        r = await client.post("/v1/systemone", json=body, headers={"X-Request-Id": rid})
+                        self.assertEqual(r.status, 200, await r.text())
+                        self.assertEqual(r.headers["X-Request-Id"], r.headers["X-Typesafe-Request-Id"])
+                        return r.headers["X-Request-Id"]
+
+                    ids = await asyncio.gather(decide("marker-A", "client.A"), decide("marker-B", "client-B"))
+                    self.assertEqual(ids, ["client.A", "client-B"])
+                    # Reuse the same wave worker after the original callers have left.
+                    ids.append(await decide("marker-C", "invalid id"))
+                    self.assertRegex(ids[-1], r"^[0-9a-f]{32}$")
+                    self.assertCountEqual([c.args[0]["request_id"] for c in log.write.call_args_list], ids)
+            generation = "stream" if backend.streams else "chunk"
+            values = srv.request_ids[3:]
+            self.assertEqual(len(values), len(attempts))
+            self.assertEqual(len(set(values)), len(values))
+            for marker, rid in zip(("marker-A", "marker-B", "marker-C"), ids):
+                calls = [(kind, value) for (prompt, kind), value in zip(attempts, values) if marker in prompt]
+                self.assertEqual({kind for kind, _ in calls}, {"read", generation})
+                for _, value in calls:
+                    self.assertIsNotNone(value)
+                    parent, _, seq = value.rpartition("-")
+                    self.assertEqual(parent, rid)
+                    self.assertTrue(seq.isdigit())
+
+    async def test_chat_request_ids_with_shared_prefix(self):
+        fake = FakeVLLM(version="0.31.0", kinds=("endless",), burst=8)
+        media = Media(images=[object()], raw=[(b"test", "image/png")], tokens=[64])
+        body = {"state": "evidence " * 600, "questions": QUESTIONS, "images": ["test"],
+                "think_mode": "always", "think_budget": 64}
+        async with FakeServer(vllm_handler(fake)) as srv:
+            backend = VLLMBackend([srv.url], FakeTokenizer())
+            app = create_app(replace(AUTO, vision=True), backend, "test")
+            async with TestClient(TestServer(app)) as client:
+                with unittest.mock.patch("startlux_decide.pipeline.load_media", return_value=media):
+                    r = await client.post("/v1/decisions", json=body)
+                    self.assertEqual(r.status, 200, await r.text())
+                rid = r.headers["X-Request-Id"]
+        self.assertEqual(len(fake.prefills), 1)
+        self.assertTrue(any(b.get("stream") for _, _, b in fake.chat))
+        self.assertEqual(len(fake.chat), len(srv.request_ids[3:]))
+        for value in srv.request_ids[3:]:
+            self.assertRegex(value, rf"^{rid}-[0-9]+$")
+
     async def test_against_release_proxy_with_waves(self):
         r = random.Random(99)
         cases = 0

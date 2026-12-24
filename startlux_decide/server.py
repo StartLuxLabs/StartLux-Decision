@@ -35,6 +35,7 @@ from typing import Callable
 from aiohttp import web
 
 from .backends.base import Backend, BackendError
+from .backends.http import request_id
 from .controls import Controls, RequestError
 from .modelcfg import ModelFolder
 from .pipeline import Decider
@@ -78,6 +79,7 @@ async def _envelope(request: web.Request, handler: Callable) -> web.StreamRespon
     rid = request.headers.get("x-request-id", "")
     rid = rid if _REQUEST_ID.fullmatch(rid) else uuid.uuid4().hex
     request[_RID] = rid
+    token = request_id.set(rid)
     try:
         response = await handler(request)
     except asyncio.CancelledError:
@@ -95,6 +97,8 @@ async def _envelope(request: web.Request, handler: Callable) -> web.StreamRespon
         log.error("request %s failed with %s:\n%s", rid, type(e).__name__,
                   "".join(traceback.format_tb(e.__traceback__)))
         response = error(500, f"internal error ({type(e).__name__}); request id {rid}", ["server"], "internal_error")
+    finally:
+        request_id.reset(token)
     response.headers["x-request-id"] = rid
     response.headers["x-typesafe-request-id"] = rid
     _write_logs(request, response.status, t0, response)

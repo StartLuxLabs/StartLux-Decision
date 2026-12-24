@@ -30,6 +30,7 @@ Every call of one question goes to the same server (``lane()``, round robin over
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import itertools
 import re
 from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
@@ -37,7 +38,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
 from ..images import PASS_THROUGH_TEMPLATE, Media, split_prompt
 from ..prompt import check_tokenizer, from_systemone, messages, plain_prompt
 from .base import Backend, BackendError, BackendRequestError, Generation, Sampling, StreamEvent
-from .http import base_url, new_session, open_stream, request_json, sse_events
+from .http import base_url, new_session, open_stream, request_id, request_json, sse_events
 
 Transport = Callable[[str, Any], Awaitable[Any]]      # (url, JSON body or None for GET) -> JSON response; for a body
                                                       # with "stream": an async iterator of the JSON events
@@ -69,9 +70,10 @@ class WaveScheduler:
     async def submit(self, body: dict) -> dict:
         if self._task is None:
             self._queue = asyncio.Queue()
-            self._task = asyncio.ensure_future(self._worker())
+            # The worker outlives its first caller. Each send needs its own submitter's request id.
+            self._task = contextvars.Context().run(asyncio.create_task, self._worker())
         fut = asyncio.get_running_loop().create_future()
-        await self._queue.put((body, fut))
+        await self._queue.put((body, fut, contextvars.copy_context()))
         return await fut
 
     async def _worker(self) -> None:
@@ -80,15 +82,15 @@ class WaveScheduler:
             await asyncio.sleep(self.gather_s)
             while len(batch) < self.max_wave and not self._queue.empty():
                 batch.append(self._queue.get_nowait())
-            batch = [(b, f) for b, f in batch if not f.done()]          # callers that gave up meanwhile
+            batch = [item for item in batch if not item[1].done()]      # callers that gave up meanwhile
             sends = []
-            for body, fut in batch:
+            for body, fut, context in batch:
                 # A disconnected caller must stop its own HTTP request without cancelling the rest of the wave.
-                send = asyncio.ensure_future(self._send(body))
+                send = context.run(asyncio.ensure_future, self._send(body))
                 fut.add_done_callback(lambda f, task=send: task.cancel() if f.cancelled() else None)
                 sends.append(send)
             results = await asyncio.gather(*sends, return_exceptions=True)
-            for (_, fut), r in zip(batch, results):
+            for (_, fut, _), r in zip(batch, results):
                 if fut.done():
                     continue
                 if isinstance(r, BaseException):
@@ -324,7 +326,7 @@ class VLLMBackend(Backend):
             events = await self._transport(url + endpoint(body), body)
         else:
             response = await open_stream(self._session, url + endpoint(body), body, self.attempts,
-                                         self.retry_delay)
+                                         self.retry_delay, rid=request_id.get())
             events = sse_events(response)
         tokens, seen, finish, last, done = 0, 0, None, "", False
         try:
@@ -363,4 +365,4 @@ class VLLMBackend(Backend):
     async def _request(self, url: str, body: dict | None) -> dict:
         if self._transport is not None:
             return await self._transport(url, body)
-        return await request_json(self._session, url, body, self.attempts, self.retry_delay)
+        return await request_json(self._session, url, body, self.attempts, self.retry_delay, rid=request_id.get())

@@ -2,11 +2,21 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import re
+from contextvars import ContextVar
 from typing import Any, AsyncIterator
 
 from .base import BackendError, BackendRequestError
+
+request_id: ContextVar[str | None] = ContextVar("startlux_request_id", default=None)
+_attempt_ids = itertools.count(1)
+
+
+def _headers(rid: str | None) -> dict | None:
+    """Give each POST attempt its own engine id, even if the previous attempt is still running."""
+    return {"X-Request-Id": f"{rid}-{next(_attempt_ids)}"} if rid else None
 
 
 def base_url(url: str) -> str:
@@ -26,7 +36,8 @@ def new_session(timeout: float, connections: int = 2048) -> Any:
                                  connector=aiohttp.TCPConnector(limit=connections))
 
 
-async def request_json(session: Any, url: str, body: dict | None, attempts: int, retry_delay: float = 1.0) -> dict:
+async def request_json(session: Any, url: str, body: dict | None, attempts: int, retry_delay: float = 1.0,
+                       *, rid: str | None = None) -> dict:
     """POST `body` as JSON (GET when None) and return the JSON answer. A 400, 413 or 422 answer is final
     (BackendRequestError: the engine refused the request); connection errors, timeouts and other statuses are tried
     again after 1, 2, 3 ... times `retry_delay` seconds, up to `attempts` tries in all (BackendError after the last)."""
@@ -34,7 +45,7 @@ async def request_json(session: Any, url: str, body: dict | None, attempts: int,
     last = "no attempt"
     for attempt in range(attempts):
         try:
-            call = session.get(url) if body is None else session.post(url, json=body)
+            call = session.get(url) if body is None else session.post(url, json=body, headers=_headers(rid))
             async with call as r:
                 if r.status == 200:
                     return await r.json()
@@ -49,7 +60,8 @@ async def request_json(session: Any, url: str, body: dict | None, attempts: int,
     raise BackendError(f"{url}: no answer after {attempts} attempts ({last})")
 
 
-async def open_stream(session: Any, url: str, body: dict, attempts: int, retry_delay: float = 1.0) -> Any:
+async def open_stream(session: Any, url: str, body: dict, attempts: int, retry_delay: float = 1.0,
+                      *, rid: str | None = None) -> Any:
     """POST `body` for a streamed answer and return the response once its status is 200; the caller reads it and
     closes it. Failures before that are handled as in request_json: 400, 413 and 422 are final (BackendRequestError),
     connection errors and other statuses are tried again, BackendError after the last try."""
@@ -57,7 +69,7 @@ async def open_stream(session: Any, url: str, body: dict, attempts: int, retry_d
     last = "no attempt"
     for attempt in range(attempts):
         try:
-            r = await session.post(url, json=body)
+            r = await session.post(url, json=body, headers=_headers(rid))
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             last = f"{type(e).__name__}: {e}"
         else:
