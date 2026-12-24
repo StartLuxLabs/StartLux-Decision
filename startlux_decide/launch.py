@@ -65,7 +65,7 @@ MAX_IMAGES = 8                      # images per request a server takes (launch 
 def server_command(python: str, model: str, port: int, host: str = "127.0.0.1", served_name: str = "m",
                    max_model_len: int = MAX_MODEL_LEN, gpu_memory_utilization: float = GPU_MEMORY_UTILIZATION,
                    quantization: str | None = None, prefix_caching: bool = False, mtp_tokens: int = 0,
-                   images: int = 0, max_pixels: int = MAX_PIXELS) -> list[str]:
+                   images: int = 0, max_pixels: int = MAX_PIXELS, log_requests: bool = False) -> list[str]:
     """The command line of one vLLM server with the release flags. `prefix_caching`: prefix caching and chunked
     prefill on (AutoThink folders on vLLM 0.31 or later), else both off; `mtp_tokens` > 0: MTP speculative
     decoding with that many draft tokens; `images` > 0: that many images per request, resized to at most
@@ -86,7 +86,9 @@ def server_command(python: str, model: str, port: int, host: str = "127.0.0.1", 
         cmd += ["--mm-processor-kwargs", json.dumps(size, separators=(",", ":")), "--trust-request-chat-template"]
         if not prefix_caching:              # a step may hold a whole prompt: see the module docstring
             cmd += ["--skip-mm-profiling"]
-    cmd += ["--disable-uvicorn-access-log", "--enable-log-requests"]
+    cmd += ["--disable-uvicorn-access-log"]
+    if log_requests:
+        cmd += ["--enable-log-requests"]
     if mtp_tokens:
         cmd += ["--speculative-config",
                 json.dumps({"method": "mtp", "num_speculative_tokens": mtp_tokens}, separators=(",", ":"))]
@@ -192,6 +194,7 @@ class VLLMServers:
     max_images: int = MAX_IMAGES            # images per request on vLLM 0.31 or later (0: text only)
     max_pixels: int = MAX_PIXELS
     procs: list = field(default_factory=list)
+    log_requests: bool = False
 
     def __post_init__(self):
         if self.max_model_len is None:
@@ -255,7 +258,7 @@ class VLLMServers:
         caching, mtp, images = self.prefix_caching, self.mtp_tokens, self.images
         return [(server_command(self.python, self.model, self.base_port + i, self.host, self.served_name,
                                 self.max_model_len, self.gpu_memory_utilization, self.quantization, caching, mtp,
-                                images, self.max_pixels),
+                                images, self.max_pixels, log_requests=self.log_requests),
                  server_env(str(g), self.bidirectional)) for i, g in enumerate(self.gpus)]
 
     def start(self) -> None:

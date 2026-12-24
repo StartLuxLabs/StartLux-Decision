@@ -114,9 +114,18 @@ The prefix matches the StartLux response headers and access log. Each retry gets
 The counter is shared by all requests in one process, so numbers can have gaps and restart with the process.
 Use a distinct client ID per request across replicas, or omit the header to let StartLux generate one.
 
-`launch-vllm` and `serve --launch-vllm` enable `--enable-log-requests`. For separately managed servers, add
-that flag to the vLLM command and restart them. Keep vLLM at INFO for request IDs and sampling parameters.
-DEBUG can also log prompts and token IDs. Monitor disk usage and rotate the per-GPU logs.
+StartLux forwards the ID even when vLLM request logging is off (the default). For troubleshooting,
+add the flag below to the command that starts vLLM and restart the affected servers.
+
+| How you start vLLM | Flag to enable request logging |
+|---|---|
+| `startlux-decide serve --launch-vllm` | `--vllm-log-requests` |
+| `startlux-decide launch-vllm` | `--vllm-log-requests` |
+| `vllm serve` managed separately | `--enable-log-requests` on vLLM itself |
+
+Keep vLLM at INFO for request IDs and sampling parameters. DEBUG can also log prompts and token IDs.
+Keep sensitive data out of IDs, restrict log access and rotate the per-GPU logs. Remove the flag and restart
+after troubleshooting. The StartLux `--request-log` option records request content and is unnecessary here.
 
 For example, after sending `X-Request-Id: probe-abc123`, search all GPU logs in the configured log directory:
 
@@ -162,8 +171,7 @@ policy to its users, so declare the retention there too.
 - [ ] `--openrouter-models-file` written for this deployment (id, name, created, description, country code, capacity)
       and the output modality confirmed with OpenRouter.
 - [ ] `--access-log` on, with rotation. `--request-log` only when content must be kept, with a retention job and the
-      data policy saying so. vLLM with the launcher's flags writes no prompts to its logs; do not add request logging
-      to it.
+      data policy saying so. Leave vLLM request logging off for normal public operation.
 - [ ] A process supervisor that restarts the server and stops it with SIGTERM (the server then stops the vLLM servers it
       launched), with enough open files for the in-flight requests (two sockets each). `serve` raises its own soft
       limit to 65,536 at start, within the hard limit, and warns when the hard limit keeps it below 8,192.

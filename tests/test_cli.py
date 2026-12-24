@@ -51,6 +51,25 @@ class CliTest(unittest.TestCase):
         self.assertIn("--port 8002", lines[1])
         self.assertIn("--limit-mm-per-prompt '{\"image\":0,\"video\":0}'", lines[0])
 
+    def test_vllm_logging_dry_run(self):
+        args = ("launch-vllm", "--model", self.auto, "--gpus", "0,1", "--python", "py", "--dry-run")
+        self.assertNotIn("--enable-log-requests", run_cli(*args)[1])
+        self.assertEqual(run_cli(*args, "--vllm-log-requests")[1].count("--enable-log-requests"), 2)
+
+    @unittest.skipUnless(importlib.util.find_spec("aiohttp"), "needs aiohttp")
+    def test_serve_vllm_logging(self):
+        args = ("serve", "--model", self.auto)
+        with mock.patch.object(cli, "raise_open_file_limit", return_value=None), \
+                mock.patch.object(cli, "load_tokenizer"), mock.patch("aiohttp.web.run_app"), \
+                mock.patch("startlux_decide.launch.VLLMServers") as servers:
+            servers.return_value.urls = ["8001"]
+            run_cli(*args, "--launch-vllm")
+            self.assertFalse(servers.call_args.kwargs["log_requests"])
+            run_cli(*args, "--launch-vllm", "--vllm-log-requests")
+            self.assertTrue(servers.call_args.kwargs["log_requests"])
+            with self.assertRaisesRegex(SystemExit, "--enable-log-requests"):
+                run_cli(*args, "--vllm-url", "8001", "--vllm-log-requests")
+
     def test_launch_dry_run_on_vllm_031(self):
         with open(os.path.join(self.auto, "config.json"), "w") as f:
             json.dump({"text_config": {"mtp_num_hidden_layers": 1}}, f)

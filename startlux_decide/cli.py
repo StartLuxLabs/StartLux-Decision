@@ -33,6 +33,8 @@ def _add_vllm_launch(p: argparse.ArgumentParser, prefix: str = "") -> None:
     p.add_argument("--gpus", type=_gpus, default=["0"], help="GPUs, one server each (default 0)")
     p.add_argument(f"--{prefix}base-port", type=int, default=8001, help="port of the first server (default 8001)")
     p.add_argument(f"--{prefix}log-dir", default="vllm_logs", help="server logs (default vllm_logs)")
+    p.add_argument("--vllm-log-requests", action="store_true",
+                   help="log request IDs and parameters on launched vLLM servers (off by default, DEBUG may log prompts)")
     p.add_argument(f"--{prefix}python", default=sys.executable, help="the Python that runs vLLM (default: this one)")
     p.add_argument("--quantization", choices=("fp8",), help="vLLM weight quantization (re-measure before use)")
     p.add_argument("--gpu-memory-utilization", type=float, default=0.88, help="share of each GPU vLLM may use (0.88)")
@@ -185,6 +187,9 @@ def cmd_serve(a: argparse.Namespace) -> int:
     from .pipeline import default_controls
     from .server import create_app
 
+    if a.vllm_log_requests and (a.backend != "vllm" or not a.launch_vllm):
+        raise SystemExit("--vllm-log-requests requires --launch-vllm with the vllm backend. "
+                         "For external vLLM servers, set --enable-log-requests on vLLM itself.")
     limit = raise_open_file_limit()
     if limit and limit[1] != limit[0]:
         logging.info("open-file limit raised from %d to %d", *limit)
@@ -214,7 +219,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
                                       max_model_len=a.max_model_len,
                                       gpu_memory_utilization=a.gpu_memory_utilization, quantization=a.quantization,
                                       mtp=not a.no_mtp, max_images=0 if a.no_images else a.max_images,
-                                      max_pixels=a.max_pixels)
+                                      max_pixels=a.max_pixels, log_requests=a.vllm_log_requests)
                 logging.info("starting %d vLLM server(s), logs in %s; %s", len(a.gpus), a.vllm_log_dir,
                              servers.settings())
                 servers.up(a.startup_timeout)
@@ -272,7 +277,8 @@ def cmd_launch(a: argparse.Namespace) -> int:
 
     servers = VLLMServers(a.model, a.gpus, a.base_port, a.host, a.log_dir, a.python, a.served_model_name,
                           a.max_model_len, a.gpu_memory_utilization, a.quantization, mtp=not a.no_mtp,
-                          max_images=0 if a.no_images else a.max_images, max_pixels=a.max_pixels)
+                          max_images=0 if a.no_images else a.max_images, max_pixels=a.max_pixels,
+                          log_requests=a.vllm_log_requests)
     print(servers.settings(), file=sys.stderr, flush=True)
     if a.dry_run:
         for gpu, (cmd, _) in zip(a.gpus, servers.plan()):
