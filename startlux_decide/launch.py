@@ -86,7 +86,7 @@ def server_command(python: str, model: str, port: int, host: str = "127.0.0.1", 
         cmd += ["--mm-processor-kwargs", json.dumps(size, separators=(",", ":")), "--trust-request-chat-template"]
         if not prefix_caching:              # a step may hold a whole prompt: see the module docstring
             cmd += ["--skip-mm-profiling"]
-    cmd += ["--disable-uvicorn-access-log"]
+    cmd += ["--disable-uvicorn-access-log", "--enable-log-requests"]
     if mtp_tokens:
         cmd += ["--speculative-config",
                 json.dumps({"method": "mtp", "num_speculative_tokens": mtp_tokens}, separators=(",", ":"))]

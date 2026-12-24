@@ -33,6 +33,7 @@ class CommandTest(unittest.TestCase):
         for switch in RELEASE_SWITCHES:
             self.assertIn(switch, cmd)
         self.assertNotIn("--quantization", cmd)
+        self.assertIn("--enable-log-requests", cmd)
         self.assertEqual(server_command("p", "m", 1, quantization="fp8")[-2:], ["--quantization", "fp8"])
 
     def test_environment(self):
@@ -114,6 +115,7 @@ class VersionFlagsTest(unittest.TestCase):
 
     def test_vllm_031_autothink_with_mtp(self):
         cmd, s = self.command(self.folder(), "0.31.0")
+        self.assertIn("--enable-log-requests", cmd)
         for switch in ("--enable-prefix-caching", "--enable-chunked-prefill"):
             self.assertIn(switch, cmd)
         for switch in RELEASE_SWITCHES:

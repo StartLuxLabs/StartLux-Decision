@@ -107,6 +107,26 @@ When a client disconnects and `serve` cancels the handler, both logs (if enabled
 This status appears only in the logs. It means the HTTP connection closed during the request and does not
 confirm that the engine stopped computing. Token counts and phase timings are null if unavailable.
 
+### Following a request into vLLM
+
+For each completion or chat completion POST, `serve` sends `X-Request-Id: <request_id>-<sequence>` to vLLM.
+The prefix matches the StartLux response headers and access log. Each retry gets a fresh sequence number.
+The counter is shared by all requests in one process, so numbers can have gaps and restart with the process.
+Use a distinct client ID per request across replicas, or omit the header to let StartLux generate one.
+
+`launch-vllm` and `serve --launch-vllm` enable `--enable-log-requests`. For separately managed servers, add
+that flag to the vLLM command and restart them. Keep vLLM at INFO for request IDs and sampling parameters.
+DEBUG can also log prompts and token IDs. Monitor disk usage and rotate the per-GPU logs.
+
+For example, after sending `X-Request-Id: probe-abc123`, search all GPU logs in the configured log directory:
+
+```sh
+grep -F -- 'probe-abc123-' vllm_logs/vllm_*_gpu*.log
+```
+
+vLLM can prepend `cmpl-` or `chatcmpl-` and append a prompt index. A single attempt can appear on multiple
+lines, and an attempt that never reached vLLM may have no entry.
+
 ## Request log
 
 `--request-log DIR` keeps what clients sent and what they got back, for operators who must keep it (for example to

@@ -18,6 +18,7 @@ import warnings
 from unittest import mock
 
 from startlux_decide.backends.fake import FakeBackend
+from startlux_decide.backends.http import request_id
 from startlux_decide.modelcfg import load_model_folder
 from startlux_decide.serving import (AccessLog, ApiKeys, RequestLog, ServeOptions, WatchedFile, parse_models_document,
                                      tls_context)
@@ -282,6 +283,7 @@ class RequestLogTest(PublicServerTest):
 
     async def test_cancellation_before_body(self):
         async def cancel(request):
+            self.assertEqual(request_id.get(), request.headers["x-request-id"])
             raise asyncio.CancelledError
 
         for closing in (False, True):
@@ -291,6 +293,7 @@ class RequestLogTest(PublicServerTest):
             request.match_info.route.resource.canonical = request.path
             with self.assertRaises(asyncio.CancelledError):
                 await _envelope(request, cancel)
+            self.assertIsNone(request_id.get())
         # A cancellation on a live connection is not a client disconnect.
         access, = self.no_secrets_anywhere()
         content, = self.lines()
